@@ -1,204 +1,209 @@
-Sub checkMacro()
-'============================
-' 「統合表」の「採否マーク列」と、
-' 「要件一覧ビュー要件一覧表ビュー」の「仕向列」を比較して、
-' 値が一致しない箇所を赤に染め、不一致内容を別シートに記録するマクロ
-'============================
-    Dim range1 As Range, range2 As Range ' 比較する2つの列範囲
-    Dim cell1 As Range, cell2 As Range ' 比較対象のセル
-    Dim mismatchDetails As String ' 不一致の詳細情報を記録する文字列
-    Dim val1 As Variant, val2 As Variant ' 各セルの値
-    Dim row1 As Long, row2 As Long ' 行番号（シート1とシート2）
-    Dim startRow1 As Long, endRow1 As Long ' シート1で比較する範囲の開始・終了行
-    Dim keyValue As String ' シート1を絞り込むためのキー値
-    Dim Sheet1 As Worksheet, Sheet2 As Worksheet ' 比較対象の2シート
-    Dim sheetList As String ' シート名の一覧（選択用）
-    Dim sheetIndex1 As Integer, sheetIndex2 As Integer ' ユーザーが選択したシート番号
-    Dim 管理IDCol As Long ' 「管理ID.」の列番号
-    Dim 管理IDValue As String ' 「管理ID.」の値（先頭4桁）
+Option Explicit
 
+' ②と④は同じ管理IDで行を対応付ける。②だけに色と空欄の特別ルールを適用する。
+Public Sub checkMacro()
+    On Error GoTo Failed
+    Dim sourceWs As Worksheet, other As Worksheet
+    Set sourceWs = PickSheet("比較元")
+    If sourceWs Is Nothing Then Exit Sub
+    Set other = PickSheet("比較先")
+    If other Is Nothing Then Exit Sub
+    PickAndCompare sourceWs, other, True
+    Exit Sub
+Failed:
+    MsgBox Err.Description, vbExclamation
+End Sub
 
-'-------------------------------
-' Step1: シート一覧を作ってユーザーに2枚選ばせる
-'-------------------------------
+Public Sub PickAndCompare(ByVal sourceWs As Worksheet, ByVal other As Worksheet, ByVal strictRules As Boolean)
+    Dim a As Long, b As Long, count As Long
+    a = PickColumn(sourceWs)
+    If a = 0 Then Exit Sub
+    b = PickColumn(other)
+    If b = 0 Then Exit Sub
+    count = CompareById(sourceWs.Name, other.Name, a, b, strictRules)
+    ShowResult count
+End Sub
 
-    sheetList = "シート名リスト:" & vbCrLf
-    For rowIdx = 1 To ThisWorkbook.Sheets.Count
-        sheetList = sheetList & rowIdx & ". " & ThisWorkbook.Sheets(rowIdx).Name & vbCrLf
-    Next rowIdx
-
-    ' ユーザーに比較するシート1を選択させる
-    sheetIndex1 = Application.InputBox("統合シートを選択してください（番号を入力）:" & vbCrLf & sheetList, "シート選択", Type:=1)
-    If sheetIndex1 < 1 Or sheetIndex1 > ThisWorkbook.Sheets.Count Then
-        MsgBox "正しいシート番号を入力してください。", vbExclamation
-        Exit Sub
-    End If
-    
-    ' ユーザーに比較するシート2を選択させる
-    sheetIndex2 = Application.InputBox("比較対象のシートを選択してください（番号を入力）:" & vbCrLf & sheetList, "シート選択", Type:=1)
-    If sheetIndex2 < 1 Or sheetIndex2 > ThisWorkbook.Sheets.Count Then
-        MsgBox "正しいシート番号を入力してください。", vbExclamation
-        Exit Sub
-    End If
-
-    ' シートを設定
-    Set Sheet1 = ThisWorkbook.Sheets(sheetIndex1)
-    Set Sheet2 = ThisWorkbook.Sheets(sheetIndex2)
-    
-    
-
-'-------------------------------
-' Step2: 「管理ID.」列からキー値（先頭4桁）を取得
-'-------------------------------
-    
-    On Error Resume Next
-    管理IDCol = Application.Match("管理ID.", Sheet2.Rows(1), 0)
-    On Error GoTo 0
-    
-    ' エラー処理
-    If 管理IDCol = 0 Then
-        MsgBox """管理ID.""" & " ラベルが見つかりませんでした。", vbExclamation
-        Exit Sub
-    End If
-
-    ' 「管理ID.」列の2行目の値の左から4文字を取得
-    管理IDValue = Left(Sheet2.Cells(2, 管理IDCol).Value, 4)
-    keyValue = Trim(管理IDValue)
-    
-
-'-------------------------------
-' Step3: シート1のA列から、keyValueに一致する範囲を取得
-'-------------------------------
-
-    Dim foundCell As Range
-    Set foundCell = Sheet1.Columns(1).Find(What:=keyValue, LookIn:=xlValues, LookAt:=xlWhole)
-    If foundCell Is Nothing Then
-        MsgBox "キー値（" & keyValue & "）が見つかりませんでした。", vbExclamation
-        Exit Sub
+Public Function CompareById(ByVal baseName As String, ByVal otherName As String, _
+                            ByVal a As Long, ByVal b As Long, ByVal strictRules As Boolean) As Long
+    Dim sourceWs As Worksheet, other As Worksheet, leftRows As Object, rightRows As Object
+    Dim prefix As String, key As Variant, title As String, issues As New Collection
+    Dim x As Range, y As Range, detail As String
+    Set sourceWs = GetSheet(baseName)
+    Set other = GetSheet(otherName)
+    If sourceWs Is other Then Err.Raise 5, , "異なるシートを選んでください。"
+    If a < 1 Or a > sourceWs.Columns.Count Or b < 1 Or b > other.Columns.Count Then Err.Raise 5, , "列番号が範囲外です。"
+    prefix = Left$(CellText(other.Cells(2, HeaderColumn(other, "管理ID"))), 4)
+    If Len(prefix) <> 4 Then Err.Raise 5, , "比較先の2行目に4文字以上の管理IDが必要です。"
+    Set leftRows = IdRows(sourceWs, prefix, a, False)
+    Set rightRows = IdRows(other, prefix, b, True)
+    If strictRules Then
+        title = "不一致行(チェックマクロ)"
     Else
-        startRow1 = foundCell.Row
+        title = "不一致行(任意列の最終チェック)"
     End If
 
-    ' シート1のA列でキー値が終わる行を検索
-    Set foundCell = Sheet1.Columns(1).Find(What:=keyValue & "*", LookIn:=xlValues, LookAt:=xlWhole, SearchDirection:=xlPrevious)
-    If foundCell Is Nothing Then
-        MsgBox "キー値（" & keyValue & "）の範囲が見つかりませんでした。", vbExclamation
-        Exit Sub
-    Else
-        endRow1 = foundCell.Row
-    End If
-    
-    
-'-------------------------------
-' Step4: 比較する列をユーザーに選ばせる
-'-------------------------------
-    
-    ' シート1で比較する列を選択
-    Set range1 = Application.InputBox("比較する列を選択してください（例: =" & Sheet1.Name & "!$K:$K）。", Type:=8)
-    If range1 Is Nothing Or range1.Worksheet.Name <> Sheet1.Name Then
-        MsgBox "比較元シートの列が正しく選択されていません。処理を終了します。", vbExclamation
-        Exit Sub
-    End If
-
-    ' シート2で比較する列を選択
-    Set range2 = Application.InputBox("比較する列を選択してください（例: =" & Sheet2.Name & "!$AN:$AN）。", Type:=8)
-    If range2 Is Nothing Then
-        MsgBox "比較対象シートの列が選択されませんでした。処理を終了します。", vbExclamation
-        Exit Sub
-    End If
-    
-    
-'-------------------------------
-' Step5: 比較処理（1対1で行を比較）
-'-------------------------------
-
-    ' 初期化
-    mismatchDetails = ""
-
-    ' 比較処理（1対1の行比較）
-    row2 = 2 ' シート2の開始行
-    For row1 = startRow1 To endRow1
-        If row2 > Sheet2.Cells(Sheet2.Rows.Count, range2.Column).End(xlUp).Row Then Exit For
-
-        ' セルを取得
-        Set cell1 = Sheet1.Cells(row1, range1.Column)
-        Set cell2 = Sheet2.Cells(row2, range2.Column)
-
-        ' 値を取得
-        val1 = Trim(CStr(cell1.Value))
-        val2 = Trim(CStr(cell2.Value))
-
-        ' 背景色と値の比較
-        If cell1.Interior.Color = RGB(169, 169, 169) Or cell2.Interior.Color = RGB(169, 169, 169) Or _
-        cell1.Interior.Color = RGB(166, 166, 166) Or cell2.Interior.Color = RGB(166, 166, 166) Or _
-        cell1.Interior.Color = RGB(0, 0, 0) Or cell2.Interior.Color = RGB(0, 0, 0) Then
-        
-            GoTo ContinueLoop
+    For Each key In leftRows.Keys
+        Set x = sourceWs.Cells(leftRows(key), a)
+        If Not rightRows.Exists(key) Then
+            issues.Add "管理ID " & key & " が比較先にありません。比較元 " & x.Row & " 行"
+            MarkDifference x
         Else
-        
-        ' 両方空白ならエラー扱い
-        If val1 = "" And val2 = "" Then
-            cell1.Interior.Color = RGB(255, 0, 0)
-            cell2.Interior.Color = RGB(255, 0, 0)
-            mismatchDetails = mismatchDetails & "シート1行 " & row1 & " / シート2行 " & row2 & ": 両方空白です。" & vbCrLf
-            GoTo ContinueLoop
+            Set y = other.Cells(rightRows(key), b)
+            If Not (strictRules And (SkipFill(x) Or SkipFill(y))) Then
+                detail = ""
+                If strictRules And CellText(x) = "" And CellText(y) = "" Then
+                    detail = "両方空白です。"
+                ElseIf CellText(x) <> CellText(y) Then
+                    detail = "値の差 [" & CellText(x) & "] / [" & CellText(y) & "]"
+                End If
+                If detail <> "" Then
+                    issues.Add "管理ID " & key & " 比較元 " & x.Row & " 行 / 比較先 " & y.Row & " 行 " & detail
+                    MarkDifference x
+                    MarkDifference y
+                End If
+            End If
         End If
-        
-        ' 白塗りセル：完全一致を確認
-        If val1 <> val2 Then
-            cell1.Interior.Color = RGB(255, 0, 0)
-            cell2.Interior.Color = RGB(255, 0, 0)
-            mismatchDetails = mismatchDetails & "シート1行 " & row1 & " / シート2行 " & row2 & ": 白塗りセルで不一致 (Cell1: [" & val1 & "], Cell2: [" & val2 & "])" & vbCrLf
+    Next key
+    For Each key In rightRows.Keys
+        If Not leftRows.Exists(key) Then
+            issues.Add "管理ID " & key & " が比較元にありません。比較先 " & rightRows(key) & " 行"
+            MarkDifference other.Cells(rightRows(key), b)
         End If
-    End If
-    
-ContinueLoop:
-    
-        ' シート2の次の行へ
-        row2 = row2 + 1
-    Next row1
-    
-    
-'-------------------------------
-' Step6: 結果を表示 or 新シートに出力
-'-------------------------------
+    Next key
+    CompareById = ReportIssues(issues, title)
+End Function
 
-    If mismatchDetails = "" Then
-        MsgBox "すべて一致しました！", vbInformation
+Private Function IdRows(ByVal ws As Worksheet, ByVal prefix As String, ByVal valueCol As Long, _
+                        ByVal oneGroup As Boolean) As Object
+    Dim idCol As Long, r As Long, key As String, idMap As Object
+    Set idMap = CreateObject("Scripting.Dictionary")
+    idCol = HeaderColumn(ws, "管理ID")
+    For r = 2 To LastDataRow(ws, Array(idCol, valueCol))
+        key = CellText(ws.Cells(r, idCol))
+        If Len(key) < 4 Then Err.Raise 5, , ws.Name & " の " & r & " 行で管理IDが不足しています。"
+        If Left$(key, 4) = prefix Then
+            If idMap.Exists(key) Then Err.Raise 5, , ws.Name & " の管理IDが重複しています。"
+            If IsError(ws.Cells(r, valueCol).Value2) Then Err.Raise 5, , ws.Name & " の比較列にエラーがあります。"
+            idMap.Add key, r
+        ElseIf oneGroup Then
+            Err.Raise 5, , "比較先は管理IDの先頭4文字をそろえてください。"
+        End If
+    Next r
+    Set IdRows = idMap
+End Function
+
+Private Function SkipFill(ByVal cell As Range) As Boolean
+    Select Case cell.Interior.Color
+        Case RGB(169, 169, 169), RGB(166, 166, 166), RGB(0, 0, 0)
+            SkipFill = True
+    End Select
+End Function
+
+' ここからは各モジュール共通の入出力処理。
+Public Function HasSheet(ByVal title As String) As Boolean
+    Dim item As Object
+    For Each item In ThisWorkbook.Sheets
+        If StrComp(item.Name, title, vbTextCompare) = 0 Then
+            HasSheet = True
+            Exit Function
+        End If
+    Next item
+End Function
+
+Public Function GetSheet(ByVal title As String) As Worksheet
+    If Not HasSheet(title) Then Err.Raise 5, , "「" & title & "」シートがありません。"
+    Set GetSheet = ThisWorkbook.Worksheets(title)
+End Function
+
+Public Function PickSheet(ByVal purpose As String) As Worksheet
+    Dim i As Long, menu As String, selected As Variant
+    menu = purpose & "のシート番号を入力してください。" & vbCrLf
+    For i = 1 To ThisWorkbook.Worksheets.Count
+        menu = menu & i & ". " & ThisWorkbook.Worksheets(i).Name & vbCrLf
+    Next i
+    selected = InputBox(menu)
+    If selected = "" Then Exit Function
+    If Not IsNumeric(selected) Then Err.Raise 5, , "番号を入力してください。"
+    If CDbl(selected) <> Fix(CDbl(selected)) Or CDbl(selected) < 1 Or _
+        CDbl(selected) > ThisWorkbook.Worksheets.Count Then Err.Raise 5, , "一覧の番号を入力してください。"
+    Set PickSheet = ThisWorkbook.Worksheets(CLng(selected))
+End Function
+
+Private Function PickColumn(ByVal ws As Worksheet) As Long
+    Dim picked As Range
+    ws.Activate
+    ' キャンセル時は Range ではなく False が返る。
+    On Error Resume Next
+    Set picked = Application.InputBox(ws.Name & " の比較する列内のセルを1つ選んでください。", Type:=8)
+    On Error GoTo 0
+    If picked Is Nothing Then Exit Function
+    If Not (picked.Worksheet Is ws) Or picked.Areas.Count <> 1 Or picked.Columns.Count <> 1 Then _
+        Err.Raise 5, , ws.Name & " の1列を選んでください。"
+    PickColumn = picked.Column
+End Function
+
+Public Function CellText(ByVal cell As Range) As String
+    If IsError(cell.Value2) Then Err.Raise 5, , cell.Parent.Name & " " & cell.Address & " にセルエラーがあります。"
+    CellText = Trim$(CStr(cell.Value2))
+End Function
+
+Public Function IsIdHeader(ByVal heading As String) As Boolean
+    IsIdHeader = (heading = "管理ID" Or heading = "管理ID.")
+End Function
+
+Public Function HeaderColumn(ByVal ws As Worksheet, ByVal heading As String) As Long
+    Dim col As Long, found As String
+    For col = 1 To ws.Cells(1, ws.Columns.Count).End(xlToLeft).Column
+        found = CellText(ws.Cells(1, col))
+        If found = heading Or (heading = "管理ID" And IsIdHeader(found)) Then
+            If HeaderColumn > 0 Then Err.Raise 5, , ws.Name & " の見出し「" & heading & "」が重複しています。"
+            HeaderColumn = col
+        End If
+    Next col
+    If HeaderColumn = 0 Then Err.Raise 5, , ws.Name & " に見出し「" & heading & "」が必要です。"
+End Function
+
+Public Function LastDataRow(ByVal ws As Worksheet, ByVal fields As Variant) As Long
+    Dim col As Variant, last As Long
+    For Each col In fields
+        last = ws.Cells(ws.Rows.Count, col).End(xlUp).Row
+        If last > LastDataRow Then LastDataRow = last
+    Next col
+End Function
+
+Public Sub MarkDifference(ByVal cell As Range)
+    ' 再度開いた保護シートには無理に書き込まず、一覧への出力を優先する。
+    If Not cell.Parent.ProtectContents Or cell.Parent.ProtectionMode Then cell.Interior.Color = RGB(255, 0, 0)
+End Sub
+
+Public Function ReportIssues(ByVal issues As Collection, ByVal title As String) As Long
+    Dim resultWs As Worksheet, resultName As String, i As Long
+    If issues.Count = 0 Then Exit Function
+    resultName = title
+    i = 1
+    Do While HasSheet(resultName)
+        i = i + 1
+        resultName = title & "_" & i
+    Loop
+    Set resultWs = ThisWorkbook.Worksheets.Add(After:=ThisWorkbook.Worksheets(ThisWorkbook.Worksheets.Count))
+    resultWs.Name = resultName
+    resultWs.Cells(1, 1).Value2 = "不一致行の詳細"
+    resultWs.Cells(1, 1).Font.Bold = True
+    resultWs.Columns(1).ColumnWidth = 85
+    resultWs.Range("A2:A" & (issues.Count + 1)).NumberFormat = "@"
+    For i = 1 To issues.Count
+        resultWs.Cells(i + 1, 1).Value2 = issues(i)
+    Next i
+    resultWs.UsedRange.WrapText = True
+    resultWs.UsedRange.Rows.AutoFit
+    ReportIssues = issues.Count
+End Function
+
+Public Sub ShowResult(ByVal count As Long)
+    If count = 0 Then
+        MsgBox "比較対象に不一致はありません。", vbInformation
     Else
-        MsgBox "以下の不一致が見つかりました:" & vbCrLf & mismatchDetails, vbExclamation
-        ' 不一致行を新しいシートに書き出す
-        WriteMismatchResults mismatchDetails
+        MsgBox count & " 件の差異を「" & ThisWorkbook.ActiveSheet.Name & "」に出力しました。", vbExclamation
     End If
 End Sub
-
-
-'============================
-' 不一致内容を新しいシートに書き出す処理
-'============================
-
-Sub WriteMismatchResults(MismatchRows As String)
-    Dim NewSheet As Worksheet
-    Dim Lines As Variant
-    Dim RowIndex As Long
-
-    ' 新しいシートを追加
-    Set NewSheet = ThisWorkbook.Sheets.Add
-    NewSheet.Name = "不一致行(チェックマクロ)"
-
-    ' ヘッダーを書き込む
-    NewSheet.Cells(1, 1).Value = "不一致行の詳細"
-
-    ' MismatchRows を改行で分割して配列に格納
-    Lines = Split(MismatchRows, vbCrLf)
-
-    ' 不一致情報を書き込む
-    For RowIndex = LBound(Lines) To UBound(Lines)
-        If Lines(RowIndex) <> "" Then
-            NewSheet.Cells(RowIndex + 2, 1).Value = Lines(RowIndex)
-        End If
-    Next RowIndex
-End Sub
-
-
-
